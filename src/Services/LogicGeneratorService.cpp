@@ -1,6 +1,7 @@
 #include "LogicGeneratorService.h"
 
 #include "../Definitions/RaLogicSyntax.h"
+#include "../Utilities/LogicFormatter.h"
 
 #include <QRegularExpression>
 
@@ -45,13 +46,40 @@ void LogicGeneratorService::ApplyGeneratorRules(QList<AchievementConditionGroup>
 
                 for (const auto& unit : units) {
                     bool unitMatches = false;
+                    QStringList chainPath;
                     for (const auto& c : unit) {
-                        for (const auto& rule : def.Rules) {
-                            if (OperandMatchesAddress(c.LeftOperand, rule.SourceAddress) ||
-                                OperandMatchesAddress(c.RightOperand, rule.SourceAddress)) {
-                                unitMatches = true;
-                                break;
+                        if (c.Flag == "Add Address") {
+                            if (RaLogicSyntax::MemoryTypes.contains(c.LeftOperand.Type) && !c.LeftOperand.Value.trimmed().isEmpty()) {
+                                chainPath.append(LogicFormatter::NormalizeAddress(c.LeftOperand.Value));
+                                for (const auto& rule : def.Rules) {
+                                    if (OperandMatchesRule(c.LeftOperand, chainPath, rule)) {
+                                        unitMatches = true;
+                                        break;
+                                    }
+                                }
                             }
+                        } else {
+                            if (RaLogicSyntax::MemoryTypes.contains(c.LeftOperand.Type) && !c.LeftOperand.Value.trimmed().isEmpty()) {
+                                QStringList leftPath = chainPath;
+                                leftPath.append(LogicFormatter::NormalizeAddress(c.LeftOperand.Value));
+                                for (const auto& rule : def.Rules) {
+                                    if (OperandMatchesRule(c.LeftOperand, leftPath, rule)) {
+                                        unitMatches = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (!unitMatches && RaLogicSyntax::MemoryTypes.contains(c.RightOperand.Type) &&
+                                !c.RightOperand.Value.trimmed().isEmpty()) {
+                                QStringList rightPath = {LogicFormatter::NormalizeAddress(c.RightOperand.Value)};
+                                for (const auto& rule : def.Rules) {
+                                    if (OperandMatchesRule(c.RightOperand, rightPath, rule)) {
+                                        unitMatches = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            chainPath.clear();
                         }
                         if (unitMatches)
                             break;
@@ -68,14 +96,9 @@ void LogicGeneratorService::ApplyGeneratorRules(QList<AchievementConditionGroup>
 
             // Generate N copies
             for (int i = 1; i <= def.Copies; i++) {
-                for (const auto& cond : templateConditions) {
-                    AchievementCondition newCond = cond.Clone();
-                    for (const auto& rule : def.Rules) {
-                        ApplyOffsetToOperand(newCond.LeftOperand, rule.SourceAddress, rule.Stride, i);
-                        ApplyOffsetToOperand(newCond.RightOperand, rule.SourceAddress, rule.Stride, i);
-                    }
+                const QList<AchievementCondition> generated = CloneAndApplyRules(templateConditions, def, i);
+                for (const auto& newCond : generated)
                     arrayGroup.Conditions.append(newCond);
-                }
             }
         } else {
             // Copy the master group: inserting generated groups below can reallocate
@@ -99,15 +122,7 @@ void LogicGeneratorService::ApplyGeneratorRules(QList<AchievementConditionGroup>
                     baseName.remove(hashRegex);
                 targetGroup.GroupName = QString("%1 (+%2)").arg(baseName).arg(i);
 
-                targetGroup.Conditions.clear();
-                for (const auto& cond : masterGroup.Conditions) {
-                    AchievementCondition newCond = cond.Clone();
-                    for (const auto& rule : def.Rules) {
-                        ApplyOffsetToOperand(newCond.LeftOperand, rule.SourceAddress, rule.Stride, i);
-                        ApplyOffsetToOperand(newCond.RightOperand, rule.SourceAddress, rule.Stride, i);
-                    }
-                    targetGroup.Conditions.append(newCond);
-                }
+                targetGroup.Conditions = CloneAndApplyRules(masterGroup.Conditions, def, i);
             }
         }
     }
@@ -130,8 +145,58 @@ bool LogicGeneratorService::OperandMatchesAddress(const Operand& op, const QStri
     return (targetOk && opOk) ? (opVal == targetVal) : (cleanOp.compare(cleanTarget, Qt::CaseInsensitive) == 0);
 }
 
-void LogicGeneratorService::ApplyOffsetToOperand(Operand& op, const QString& targetAddress, int stride, int multiplier) {
-    if (!OperandMatchesAddress(op, targetAddress))
+bool LogicGeneratorService::OperandMatchesRule(const Operand& op, const QStringList& opPath, const GeneratorRule& rule) const {
+    if (!rule.SourcePath.isEmpty()) {
+        return RaLogicSyntax::MemoryTypes.contains(op.Type) && opPath == rule.SourcePath;
+    }
+    return OperandMatchesAddress(op, rule.SourceAddress);
+}
+
+QList<AchievementCondition> LogicGeneratorService::CloneAndApplyRules(const QList<AchievementCondition>& sourceConditions,
+                                                                        const GeneratorDefinition& def, int multiplier) {
+    QList<AchievementCondition> cloned;
+    cloned.reserve(sourceConditions.size());
+    QStringList chainPath;
+
+    for (const auto& cond : sourceConditions) {
+        AchievementCondition newCond = cond.Clone();
+        if (cond.Flag == "Add Address") {
+            if (RaLogicSyntax::MemoryTypes.contains(cond.LeftOperand.Type) && !cond.LeftOperand.Value.trimmed().isEmpty()) {
+                chainPath.append(LogicFormatter::NormalizeAddress(cond.LeftOperand.Value));
+                for (const auto& rule : def.Rules) {
+                    if (OperandMatchesRule(cond.LeftOperand, chainPath, rule)) {
+                        ApplyOffsetToOperand(newCond.LeftOperand, rule.Stride, multiplier);
+                    }
+                }
+            }
+        } else {
+            if (RaLogicSyntax::MemoryTypes.contains(cond.LeftOperand.Type) && !cond.LeftOperand.Value.trimmed().isEmpty()) {
+                QStringList leftPath = chainPath;
+                leftPath.append(LogicFormatter::NormalizeAddress(cond.LeftOperand.Value));
+                for (const auto& rule : def.Rules) {
+                    if (OperandMatchesRule(cond.LeftOperand, leftPath, rule)) {
+                        ApplyOffsetToOperand(newCond.LeftOperand, rule.Stride, multiplier);
+                    }
+                }
+            }
+            if (RaLogicSyntax::MemoryTypes.contains(cond.RightOperand.Type) && !cond.RightOperand.Value.trimmed().isEmpty()) {
+                QStringList rightPath = {LogicFormatter::NormalizeAddress(cond.RightOperand.Value)};
+                for (const auto& rule : def.Rules) {
+                    if (OperandMatchesRule(cond.RightOperand, rightPath, rule)) {
+                        ApplyOffsetToOperand(newCond.RightOperand, rule.Stride, multiplier);
+                    }
+                }
+            }
+            chainPath.clear();
+        }
+        cloned.append(newCond);
+    }
+
+    return cloned;
+}
+
+void LogicGeneratorService::ApplyOffsetToOperand(Operand& op, int stride, int multiplier) {
+    if (op.Value.isEmpty() || !RaLogicSyntax::MemoryTypes.contains(op.Type))
         return;
 
     QString cleanOp = op.Value.startsWith("0x", Qt::CaseInsensitive) ? op.Value.mid(2) : op.Value;

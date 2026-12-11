@@ -2771,6 +2771,7 @@ void TriggerEditorWidget::onCreateGeneratorClicked() {
         auto item = std::make_shared<GeneratorConfigDialog::GeneratorItemViewModel>();
         item->Address = addr.startsWith("0x", Qt::CaseInsensitive) ? addr : "0x" + addr;
         item->Description = desc;
+        item->Path = (parent != nullptr) ? (parent->Path + QStringList{normAddr}) : QStringList{normAddr};
 
         if (parent != nullptr) {
             parent->Children.append(item);
@@ -2781,20 +2782,30 @@ void TriggerEditorWidget::onCreateGeneratorClicked() {
         return {item, currentNote};
     };
 
-    for (const auto& cond : groups[groupIndex].Conditions) {
+    const auto& conditions = groups[groupIndex].Conditions;
+    QList<std::shared_ptr<GeneratorConfigDialog::GeneratorItemViewModel>> leftItems(conditions.size(), nullptr);
+    QList<std::shared_ptr<GeneratorConfigDialog::GeneratorItemViewModel>> rightItems(conditions.size(), nullptr);
+
+    for (int ci = 0; ci < conditions.size(); ++ci) {
+        const auto& cond = conditions[ci];
         if (cond.Flag == "Add Address") {
-            if (RaLogicSyntax::MemoryTypes.contains(cond.LeftOperand.Type)) {
+            if (RaLogicSyntax::MemoryTypes.contains(cond.LeftOperand.Type) && !cond.LeftOperand.Value.trimmed().isEmpty()) {
                 auto val = cond.LeftOperand.Value;
                 auto result = GetOrCreateNode(val, true, activeChainParent, activeNoteNode);
+                leftItems[ci] = result.first;
                 // Advance activeChainParent so each level in the pointer chain nests under the previous level
                 activeChainParent = result.first;
                 activeNoteNode = result.second;
             }
         } else {
-            if (RaLogicSyntax::MemoryTypes.contains(cond.LeftOperand.Type))
-                GetOrCreateNode(cond.LeftOperand.Value, false, activeChainParent, activeNoteNode);
-            if (RaLogicSyntax::MemoryTypes.contains(cond.RightOperand.Type))
-                GetOrCreateNode(cond.RightOperand.Value, false, nullptr, nullptr);
+            if (RaLogicSyntax::MemoryTypes.contains(cond.LeftOperand.Type) && !cond.LeftOperand.Value.trimmed().isEmpty()) {
+                auto result = GetOrCreateNode(cond.LeftOperand.Value, false, activeChainParent, activeNoteNode);
+                leftItems[ci] = result.first;
+            }
+            if (RaLogicSyntax::MemoryTypes.contains(cond.RightOperand.Type) && !cond.RightOperand.Value.trimmed().isEmpty()) {
+                auto result = GetOrCreateNode(cond.RightOperand.Value, false, nullptr, nullptr);
+                rightItems[ci] = result.first;
+            }
 
             activeChainParent = nullptr;
             activeNoteNode = nullptr;
@@ -2831,22 +2842,19 @@ void TriggerEditorWidget::onCreateGeneratorClicked() {
         hasExistingDef = true;
     }
 
-    QSet<QString> preSelectedAddresses;
+    QSet<QString> preSelectedPaths;
     // C# preselects from the visible grid rows, not the expanded hidden chains.
-    QList<AchievementCondition> effectiveSelected;
     for (int vRow : GetSelectedVisualRows()) {
-        auto* c = _conditionModel.GetConditionAtRow(vRow);
-        if (c != nullptr)
-            effectiveSelected.append(*c);
-    }
-    for (const auto& cond : effectiveSelected) {
-        if (RaLogicSyntax::MemoryTypes.contains(cond.LeftOperand.Type) && !cond.LeftOperand.Value.trimmed().isEmpty())
-            preSelectedAddresses.insert(LogicFormatter::NormalizeAddress(cond.LeftOperand.Value));
-        if (RaLogicSyntax::MemoryTypes.contains(cond.RightOperand.Type) && !cond.RightOperand.Value.trimmed().isEmpty())
-            preSelectedAddresses.insert(LogicFormatter::NormalizeAddress(cond.RightOperand.Value));
+        int mIdx = _conditionModel.GetModelIndexForVisualRow(vRow);
+        if (mIdx < 0 || mIdx >= conditions.size())
+            continue;
+        if (leftItems[mIdx] != nullptr)
+            preSelectedPaths.insert(leftItems[mIdx]->Path.join('/'));
+        if (rightItems[mIdx] != nullptr)
+            preSelectedPaths.insert(rightItems[mIdx]->Path.join('/'));
     }
 
-    GeneratorConfigDialog form(rootItems, autoStride, hasExistingDef ? &existingDef : nullptr, &preSelectedAddresses, this, &_rawNotes,
+    GeneratorConfigDialog form(rootItems, autoStride, hasExistingDef ? &existingDef : nullptr, &preSelectedPaths, this, &_rawNotes,
                                &groups[groupIndex]);
 
     if (form.exec() == QDialog::Accepted) {
@@ -2901,13 +2909,14 @@ void TriggerEditorWidget::onCreateGeneratorClicked() {
             }
         }
 
-        for (const auto& addr : form.SelectedAddresses) {
+        for (int i = 0; i < form.SelectedPaths.size(); ++i) {
             GeneratorRule rule;
-            rule.SourceAddress = addr;
+            rule.SourceAddress = form.SelectedAddresses.value(i);
+            rule.SourcePath = form.SelectedPaths[i];
             rule.Stride = form.Stride;
-            const QString normAddr = LogicFormatter::NormalizeAddress(addr);
-            if (form.NoteOverrides.contains(normAddr)) {
-                const auto& ov = form.NoteOverrides.value(normAddr);
+            const QString pathKey = rule.SourcePath.join('/');
+            if (form.NoteOverrides.contains(pathKey)) {
+                const auto& ov = form.NoteOverrides.value(pathKey);
                 rule.NoteHeaderTemplate = ov.HeaderTemplate;
                 rule.NoteCustomNames = ov.CustomNames;
                 rule.NoteExplicitTitles = ov.ExplicitTitles;

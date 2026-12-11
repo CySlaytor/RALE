@@ -55,18 +55,41 @@ bool OperandMatchesRuleAddress(const Operand& op, const QString& targetAddress) 
     return cleanOp.compare(cleanTarget, Qt::CaseInsensitive) == 0;
 }
 
-const GeneratorRule* FindMatchingRule(const Operand& op, const GeneratorDefinition& def) {
+const GeneratorRule* FindMatchingRule(const Operand& op, const QStringList& opPath, const GeneratorDefinition& def) {
     for (const auto& rule : def.Rules) {
-        if (OperandMatchesRuleAddress(op, rule.SourceAddress))
+        if (!rule.SourcePath.isEmpty()) {
+            if (IsMemoryOperand(op) && opPath == rule.SourcePath)
+                return &rule;
+        } else if (OperandMatchesRuleAddress(op, rule.SourceAddress)) {
             return &rule;
+        }
     }
     return nullptr;
 }
 
 bool UnitMatchesRules(const QList<AchievementCondition>& unit, const GeneratorDefinition& def) {
+    QStringList chainPath;
     for (const auto& cond : unit) {
-        if (FindMatchingRule(cond.LeftOperand, def) != nullptr || FindMatchingRule(cond.RightOperand, def) != nullptr)
-            return true;
+        if (cond.Flag == "Add Address") {
+            if (IsMemoryOperand(cond.LeftOperand)) {
+                chainPath.append(LogicFormatter::NormalizeAddress(cond.LeftOperand.Value));
+                if (FindMatchingRule(cond.LeftOperand, chainPath, def) != nullptr)
+                    return true;
+            }
+        } else {
+            if (IsMemoryOperand(cond.LeftOperand)) {
+                QStringList leftPath = chainPath;
+                leftPath.append(LogicFormatter::NormalizeAddress(cond.LeftOperand.Value));
+                if (FindMatchingRule(cond.LeftOperand, leftPath, def) != nullptr)
+                    return true;
+            }
+            if (IsMemoryOperand(cond.RightOperand)) {
+                QStringList rightPath = {LogicFormatter::NormalizeAddress(cond.RightOperand.Value)};
+                if (FindMatchingRule(cond.RightOperand, rightPath, def) != nullptr)
+                    return true;
+            }
+            chainPath.clear();
+        }
     }
     return false;
 }
@@ -588,16 +611,31 @@ GeneratorNoteDuplicator::DuplicationResult GeneratorNoteDuplicator::DuplicateNot
             if (srcUnit.size() != dstUnit.size() || !UnitMatchesRules(srcUnit, def))
                 continue;
 
+            QList<QStringList> leftPaths;
+            leftPaths.reserve(srcUnit.size());
+            QStringList runningPath;
+            for (int k = 0; k < srcUnit.size(); ++k) {
+                if (IsMemoryOperand(srcUnit[k].LeftOperand)) {
+                    runningPath.append(LogicFormatter::NormalizeAddress(srcUnit[k].LeftOperand.Value));
+                    leftPaths.append(runningPath);
+                } else {
+                    leftPaths.append(QStringList());
+                }
+            }
+
             // Check standalone RightOperand on the terminating condition
             const auto& srcLast = srcUnit.last();
             const auto& dstLast = dstUnit.last();
-            if (const GeneratorRule* rightRule = FindMatchingRule(srcLast.RightOperand, def)) {
-                handleStaticAddressPair(srcLast.RightOperand, dstLast.RightOperand, rightRule, i);
+            if (IsMemoryOperand(srcLast.RightOperand)) {
+                const QStringList rightPath = {LogicFormatter::NormalizeAddress(srcLast.RightOperand.Value)};
+                if (const GeneratorRule* rightRule = FindMatchingRule(srcLast.RightOperand, rightPath, def)) {
+                    handleStaticAddressPair(srcLast.RightOperand, dstLast.RightOperand, rightRule, i);
+                }
             }
 
             // Static single-condition unit
             if (srcUnit.size() == 1) {
-                if (const GeneratorRule* leftRule = FindMatchingRule(srcLast.LeftOperand, def)) {
+                if (const GeneratorRule* leftRule = FindMatchingRule(srcLast.LeftOperand, leftPaths.last(), def)) {
                     handleStaticAddressPair(srcLast.LeftOperand, dstLast.LeftOperand, leftRule, i);
                 }
                 continue;
@@ -615,7 +653,7 @@ GeneratorNoteDuplicator::DuplicationResult GeneratorNoteDuplicator::DuplicateNot
 
             if (baseIdx == -1) {
                 // No AddAddress step resolved to a note; check if terminating LeftOperand is a standalone static note
-                if (const GeneratorRule* leftRule = FindMatchingRule(srcLast.LeftOperand, def)) {
+                if (const GeneratorRule* leftRule = FindMatchingRule(srcLast.LeftOperand, leftPaths.last(), def)) {
                     handleStaticAddressPair(srcLast.LeftOperand, dstLast.LeftOperand, leftRule, i);
                 }
                 continue;
@@ -641,14 +679,14 @@ GeneratorNoteDuplicator::DuplicationResult GeneratorNoteDuplicator::DuplicateNot
                 }
                 srcOffsets.append(sOff);
                 dstOffsets.append(dOff);
-                offsetRules.append(FindMatchingRule(srcUnit[k].LeftOperand, def));
+                offsetRules.append(FindMatchingRule(srcUnit[k].LeftOperand, leftPaths[k], def));
             }
             if (!offsetsOk || srcOffsets.isEmpty())
                 continue;
 
             QString srcBaseKey = LogicFormatter::NormalizeAddress(srcUnit[baseIdx].LeftOperand.Value);
             QString dstBaseKey = LogicFormatter::NormalizeAddress(dstUnit[baseIdx].LeftOperand.Value);
-            const GeneratorRule* baseRule = FindMatchingRule(srcUnit[baseIdx].LeftOperand, def);
+            const GeneratorRule* baseRule = FindMatchingRule(srcUnit[baseIdx].LeftOperand, leftPaths[baseIdx], def);
 
             // If the base pointer resolved via a range note rather than a standalone exact note, prepend the relative offset
             if (!workingNotesMap.contains(srcBaseKey) || !IsMeaningfulNoteText(workingNotesMap.value(srcBaseKey).Note)) {

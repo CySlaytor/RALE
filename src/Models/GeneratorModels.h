@@ -3,12 +3,14 @@
 #include <QList>
 #include <QMap>
 #include <QString>
+#include <QStringList>
 
 namespace RALE {
 
 class GeneratorRule {
   public:
     QString SourceAddress = "";
+    QStringList SourcePath;
     int Stride = 0;
 
     // Optional per-rule note template and per-copy overrides (1-based copy index)
@@ -17,8 +19,9 @@ class GeneratorRule {
     QMap<int, QString> NoteExplicitTitles;
 
     bool operator==(const GeneratorRule& other) const {
-        return SourceAddress == other.SourceAddress && Stride == other.Stride && NoteHeaderTemplate == other.NoteHeaderTemplate &&
-               NoteCustomNames == other.NoteCustomNames && NoteExplicitTitles == other.NoteExplicitTitles;
+        return SourceAddress == other.SourceAddress && SourcePath == other.SourcePath && Stride == other.Stride &&
+               NoteHeaderTemplate == other.NoteHeaderTemplate && NoteCustomNames == other.NoteCustomNames &&
+               NoteExplicitTitles == other.NoteExplicitTitles;
     }
     bool operator!=(const GeneratorRule& other) const { return !(*this == other); }
 };

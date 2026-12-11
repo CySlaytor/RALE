@@ -29,6 +29,7 @@ class GeneratorConfigDialog : public QDialog {
       public:
         QString Address = "";
         QString Description = "";
+        QStringList Path;
         QList<std::shared_ptr<GeneratorItemViewModel>> Children;
 
         QString ToString() const;
@@ -48,13 +49,14 @@ class GeneratorConfigDialog : public QDialog {
 
     // List of addresses the user selected to apply the generator rule to
     QStringList SelectedAddresses;
+    QList<QStringList> SelectedPaths;
 
-    // Per-address note template and token overrides (keyed by normalized address)
+    // Per-address note template and token overrides (keyed by path key)
     QMap<QString, NoteOverrideConfig> NoteOverrides;
 
-    // Constructor now accepts a hierarchical list of items and pre-selected addresses
+    // Constructor now accepts a hierarchical list of items and pre-selected paths
     GeneratorConfigDialog(const QList<std::shared_ptr<GeneratorItemViewModel>>& rootItems, int defaultStride = 0,
-                          const GeneratorDefinition* existingDef = nullptr, const QSet<QString>* preSelectedAddresses = nullptr,
+                          const GeneratorDefinition* existingDef = nullptr, const QSet<QString>* preSelectedPaths = nullptr,
                           QWidget* parent = nullptr, const QList<CodeNote>* notes = nullptr,
                           const AchievementConditionGroup* sourceGroup = nullptr);
 
@@ -99,6 +101,8 @@ class GeneratorConfigDialog : public QDialog {
 
     struct ResolvedSourceNote {
         QString NormAddress;
+        QStringList Path;
+        QString PathKey;
         QString DisplayLabel;
         QString SourceHeaderText;
         int BaseIndex = 1;
@@ -118,7 +122,8 @@ class GeneratorConfigDialog : public QDialog {
     void savePositionSettings();
     void InitializeTreeView(const QList<std::shared_ptr<GeneratorItemViewModel>>& items);
     QTreeWidgetItem* CreateTreeNode(const GeneratorItemViewModel& item);
-    void CheckNodesRecursive(QTreeWidgetItem* item, const QSet<QString>& addressesToCheck);
+    void CheckNodesRecursive(QTreeWidgetItem* item, const QSet<QString>& pathsToCheck,
+                             const QSet<QString>* legacyAddressesToCheck = nullptr);
     void SetChildrenChecked(QTreeWidgetItem* item, bool isChecked);
     void CollectCheckedAddresses(QTreeWidgetItem* item);
     bool IsNodeTreeChecked(QTreeWidgetItem* item) const;
@@ -127,7 +132,7 @@ class GeneratorConfigDialog : public QDialog {
     void RefreshNoteSourceCombo();
     void RebuildNotePreviewTable();
     bool ParseCopiesAndStride(int& outCopies, int& outStride) const;
-    ResolvedSourceNote ResolveSourceInfoForAddress(const QString& addr) const;
+    ResolvedSourceNote ResolveSourceInfoForPath(const QStringList& path) const;
     QString CheckTargetStatus(const ResolvedSourceNote& src, int copyIndex, int stride, QString& outExistingTitle) const;
 };
 

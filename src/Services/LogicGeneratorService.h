@@ -10,7 +10,10 @@ class LogicGeneratorService : public ILogicGenerator {
 
   private:
     bool OperandMatchesAddress(const Operand& op, const QString& targetAddress) const;
-    void ApplyOffsetToOperand(Operand& op, const QString& targetAddress, int stride, int multiplier);
+    bool OperandMatchesRule(const Operand& op, const QStringList& opPath, const GeneratorRule& rule) const;
+    void ApplyOffsetToOperand(Operand& op, int stride, int multiplier);
+    QList<AchievementCondition> CloneAndApplyRules(const QList<AchievementCondition>& sourceConditions, const GeneratorDefinition& def,
+                                                     int multiplier);
 };
 
 } // namespace RALE

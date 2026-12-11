@@ -108,9 +108,9 @@ QString GeneratorConfigDialog::GeneratorItemViewModel::ToString() const {
     return QString("%1 (%2)").arg(Address, cleanDesc);
 }
 
-// Constructor now accepts a hierarchical list of items and pre-selected addresses
+// Constructor now accepts a hierarchical list of items and pre-selected paths
 GeneratorConfigDialog::GeneratorConfigDialog(const QList<std::shared_ptr<GeneratorItemViewModel>>& rootItems, int defaultStride,
-                                             const GeneratorDefinition* existingDef, const QSet<QString>* preSelectedAddresses,
+                                             const GeneratorDefinition* existingDef, const QSet<QString>* preSelectedPaths,
                                              QWidget* parent, const QList<CodeNote>* notes,
                                              const AchievementConditionGroup* sourceGroup)
     : QDialog(parent), _notes(notes), _sourceGroup(sourceGroup) {
@@ -148,21 +148,26 @@ GeneratorConfigDialog::GeneratorConfigDialog(const QList<std::shared_ptr<Generat
 
         for (const auto& r : existingDef->Rules) {
             if (!r.NoteHeaderTemplate.isEmpty() || !r.NoteCustomNames.isEmpty() || !r.NoteExplicitTitles.isEmpty()) {
-                QString key = LogicFormatter::NormalizeAddress(r.SourceAddress);
+                QString key = !r.SourcePath.isEmpty() ? r.SourcePath.join('/') : LogicFormatter::NormalizeAddress(r.SourceAddress);
                 NoteOverrides[key] = NoteOverrideConfig{r.NoteHeaderTemplate, r.NoteCustomNames, r.NoteExplicitTitles};
             }
         }
 
         // Check addresses that are already in the rules
-        QSet<QString> rulesSet;
-        for (const auto& r : existingDef->Rules)
-            rulesSet.insert(r.SourceAddress);
+        QSet<QString> rulePathsSet;
+        QSet<QString> legacyAddressSet;
+        for (const auto& r : existingDef->Rules) {
+            if (!r.SourcePath.isEmpty())
+                rulePathsSet.insert(r.SourcePath.join('/'));
+            else if (!r.SourceAddress.isEmpty())
+                legacyAddressSet.insert(LogicFormatter::NormalizeAddress(r.SourceAddress));
+        }
 
         _isUpdatingCheck = true;
         for (int i = 0; i < tvAddresses->topLevelItemCount(); i++)
-            CheckNodesRecursive(tvAddresses->topLevelItem(i), rulesSet);
+            CheckNodesRecursive(tvAddresses->topLevelItem(i), rulePathsSet, &legacyAddressSet);
         _isUpdatingCheck = false;
-    } else if (preSelectedAddresses != nullptr && !preSelectedAddresses->isEmpty()) {
+    } else if (preSelectedPaths != nullptr && !preSelectedPaths->isEmpty()) {
         if (existingDef != nullptr) {
             txtCopies->setText(QString::number(existingDef->Copies));
             chkGenerateAsArray->setChecked(existingDef->IsArray);
@@ -171,7 +176,7 @@ GeneratorConfigDialog::GeneratorConfigDialog(const QList<std::shared_ptr<Generat
         // Pre-check nodes based on what the user had selected in the Editor Grid
         _isUpdatingCheck = true;
         for (int i = 0; i < tvAddresses->topLevelItemCount(); i++)
-            CheckNodesRecursive(tvAddresses->topLevelItem(i), *preSelectedAddresses);
+            CheckNodesRecursive(tvAddresses->topLevelItem(i), *preSelectedPaths);
         _isUpdatingCheck = false;
     } else if (tvAddresses->topLevelItemCount() == 1) {
         if (existingDef != nullptr) {
@@ -182,8 +187,6 @@ GeneratorConfigDialog::GeneratorConfigDialog(const QList<std::shared_ptr<Generat
         // Select single root item by default for convenience if nothing else guides us
         _isUpdatingCheck = true;
         tvAddresses->topLevelItem(0)->setCheckState(0, Qt::Checked);
-        // Propagate check to children
-        SetChildrenChecked(tvAddresses->topLevelItem(0), true);
         _isUpdatingCheck = false;
     }
 
@@ -414,13 +417,15 @@ bool GeneratorConfigDialog::ParseCopiesAndStride(int& outCopies, int& outStride)
     return true;
 }
 
-GeneratorConfigDialog::ResolvedSourceNote GeneratorConfigDialog::ResolveSourceInfoForAddress(const QString& addr) const {
+GeneratorConfigDialog::ResolvedSourceNote GeneratorConfigDialog::ResolveSourceInfoForPath(const QStringList& path) const {
     ResolvedSourceNote info;
-    info.NormAddress = LogicFormatter::NormalizeAddress(addr);
+    info.Path = path;
+    info.PathKey = path.join('/');
+    info.NormAddress = path.isEmpty() ? QString() : path.last();
     info.DisplayLabel = info.NormAddress;
     TryParseHex(info.NormAddress, info.SourceValue);
 
-    if (_notes == nullptr || _notes->isEmpty())
+    if (_notes == nullptr || _notes->isEmpty() || info.NormAddress.isEmpty())
         return info;
 
     PointerTreeParser parser;
@@ -461,17 +466,36 @@ GeneratorConfigDialog::ResolvedSourceNote GeneratorConfigDialog::ResolveSourceIn
         return cur;
     };
 
-    // 1. Check if addr belongs to an AddAddress chain in _sourceGroup
-    if (_sourceGroup != nullptr) {
+    // 1. Check if path belongs to an AddAddress chain in _sourceGroup
+    if (_sourceGroup != nullptr && path.size() > 1) {
         QList<AchievementCondition> currentChain;
+        QList<QStringList> chainLeftPaths;
+        QStringList runningPath;
         for (const auto& cond : _sourceGroup->Conditions) {
             currentChain.append(cond);
-            if (cond.Flag != "Add Address") {
-                // Check if addr matches any step in this unit's LeftOperand chain
+            if (cond.Flag == "Add Address") {
+                if (RaLogicSyntax::MemoryTypes.contains(cond.LeftOperand.Type) && !cond.LeftOperand.Value.trimmed().isEmpty()) {
+                    runningPath.append(LogicFormatter::NormalizeAddress(cond.LeftOperand.Value));
+                    chainLeftPaths.append(runningPath);
+                } else {
+                    chainLeftPaths.append(QStringList());
+                }
+                continue;
+            }
+
+            if (RaLogicSyntax::MemoryTypes.contains(cond.LeftOperand.Type) && !cond.LeftOperand.Value.trimmed().isEmpty()) {
+                QStringList leafPath = runningPath;
+                leafPath.append(LogicFormatter::NormalizeAddress(cond.LeftOperand.Value));
+                chainLeftPaths.append(leafPath);
+            } else {
+                chainLeftPaths.append(QStringList());
+            }
+
+            {
+                // Check if path matches an exact step in this unit's LeftOperand chain
                 int matchedStep = -1;
-                for (int k = 0; k < currentChain.size(); ++k) {
-                    if (RaLogicSyntax::MemoryTypes.contains(currentChain[k].LeftOperand.Type) &&
-                        LogicFormatter::NormalizeAddress(currentChain[k].LeftOperand.Value) == info.NormAddress) {
+                for (int k = 0; k < chainLeftPaths.size(); ++k) {
+                    if (chainLeftPaths[k] == path) {
                         matchedStep = k;
                         break;
                     }
@@ -543,6 +567,8 @@ GeneratorConfigDialog::ResolvedSourceNote GeneratorConfigDialog::ResolveSourceIn
                     }
                 }
                 currentChain.clear();
+                chainLeftPaths.clear();
+                runningPath.clear();
             }
         }
     }
@@ -662,17 +688,18 @@ void GeneratorConfigDialog::RefreshNoteSourceCombo() {
         return;
 
     SelectedAddresses.clear();
+    SelectedPaths.clear();
     for (int i = 0; i < tvAddresses->topLevelItemCount(); i++)
         CollectCheckedAddresses(tvAddresses->topLevelItem(i));
 
     _resolvedSources.clear();
-    for (const QString& addr : SelectedAddresses) {
-        ResolvedSourceNote info = ResolveSourceInfoForAddress(addr);
+    for (const QStringList& path : SelectedPaths) {
+        ResolvedSourceNote info = ResolveSourceInfoForPath(path);
         if (!info.SourceHeaderText.isEmpty())
             _resolvedSources.append(info);
     }
 
-    QString prevAddr = _cmbNoteSource->currentData().toString();
+    QString prevPathKey = _cmbNoteSource->currentData().toString();
     {
         QSignalBlocker blocker(_cmbNoteSource);
         _cmbNoteSource->clear();
@@ -680,10 +707,10 @@ void GeneratorConfigDialog::RefreshNoteSourceCombo() {
             QString previewDesc = src.SourceHeaderText;
             if (previewDesc.length() > 38)
                 previewDesc = previewDesc.left(35) + "...";
-            _cmbNoteSource->addItem(QString("%1 | %2").arg(src.DisplayLabel, previewDesc), src.NormAddress);
+            _cmbNoteSource->addItem(QString("%1 | %2").arg(src.DisplayLabel, previewDesc), src.PathKey);
         }
 
-        int restoreIdx = _cmbNoteSource->findData(prevAddr);
+        int restoreIdx = _cmbNoteSource->findData(prevPathKey);
         if (restoreIdx != -1)
             _cmbNoteSource->setCurrentIndex(restoreIdx);
         else if (_cmbNoteSource->count() > 0)
@@ -712,17 +739,21 @@ void GeneratorConfigDialog::onNoteSourceChanged(int index) {
     const auto& src = _resolvedSources[index];
     auto parsedTmpl = CodeNoteTemplateService::ParseTemplateFromNote(src.SourceHeaderText);
 
-    if (!NoteOverrides.contains(src.NormAddress)) {
-        NoteOverrideConfig cfg;
-        cfg.HeaderTemplate = parsedTmpl.HeaderTemplate;
-        NoteOverrides.insert(src.NormAddress, cfg);
-    } else if (NoteOverrides[src.NormAddress].HeaderTemplate.isEmpty()) {
-        NoteOverrides[src.NormAddress].HeaderTemplate = parsedTmpl.HeaderTemplate;
+    if (!NoteOverrides.contains(src.PathKey)) {
+        if (NoteOverrides.contains(src.NormAddress)) {
+            NoteOverrides.insert(src.PathKey, NoteOverrides.value(src.NormAddress));
+        } else {
+            NoteOverrideConfig cfg;
+            cfg.HeaderTemplate = parsedTmpl.HeaderTemplate;
+            NoteOverrides.insert(src.PathKey, cfg);
+        }
+    } else if (NoteOverrides[src.PathKey].HeaderTemplate.isEmpty()) {
+        NoteOverrides[src.PathKey].HeaderTemplate = parsedTmpl.HeaderTemplate;
     }
 
     {
         QSignalBlocker blocker(_txtNoteTemplate);
-        _txtNoteTemplate->setText(NoteOverrides[src.NormAddress].HeaderTemplate);
+        _txtNoteTemplate->setText(NoteOverrides[src.PathKey].HeaderTemplate);
     }
 
     RebuildNotePreviewTable();
@@ -733,7 +764,7 @@ void GeneratorConfigDialog::onNoteTemplateChanged(const QString& text) {
     if (idx < 0 || idx >= _resolvedSources.size())
         return;
 
-    const QString& key = _resolvedSources[idx].NormAddress;
+    const QString& key = _resolvedSources[idx].PathKey;
     NoteOverrides[key].HeaderTemplate = text;
     // Clear explicit manual title overrides when the user edits the shared template
     NoteOverrides[key].ExplicitTitles.clear();
@@ -760,7 +791,7 @@ void GeneratorConfigDialog::RebuildNotePreviewTable() {
     const int displayCopies = std::min(copies, 256);
     const auto& src = _resolvedSources[idx];
     auto parsedTmpl = CodeNoteTemplateService::ParseTemplateFromNote(src.SourceHeaderText);
-    auto& overrideCfg = NoteOverrides[src.NormAddress];
+    auto& overrideCfg = NoteOverrides[src.PathKey];
     const QString activeTmpl =
         overrideCfg.HeaderTemplate.isEmpty() ? parsedTmpl.HeaderTemplate : overrideCfg.HeaderTemplate;
 
@@ -836,7 +867,7 @@ void GeneratorConfigDialog::onNotePreviewItemChanged(QTableWidgetItem* item) {
         return;
 
     const auto& src = _resolvedSources[idx];
-    auto& overrideCfg = NoteOverrides[src.NormAddress];
+    auto& overrideCfg = NoteOverrides[src.PathKey];
 
     int row = item->row();
     int col = item->column();
@@ -880,7 +911,7 @@ void GeneratorConfigDialog::onPasteNamesClicked() {
         return;
 
     const auto& src = _resolvedSources[idx];
-    auto& overrideCfg = NoteOverrides[src.NormAddress];
+    auto& overrideCfg = NoteOverrides[src.PathKey];
     auto parsedTmpl = CodeNoteTemplateService::ParseTemplateFromNote(src.SourceHeaderText);
     QString activeTmpl = overrideCfg.HeaderTemplate.isEmpty() ? parsedTmpl.HeaderTemplate : overrideCfg.HeaderTemplate;
 
@@ -926,6 +957,7 @@ QTreeWidgetItem* GeneratorConfigDialog::CreateTreeNode(const GeneratorItemViewMo
     auto* node = new QTreeWidgetItem();
     node->setText(0, item.ToString());
     node->setData(0, Qt::UserRole, item.Address); // Store raw address in Tag for retrieval
+    node->setData(0, Qt::UserRole + 1, item.Path);
     node->setFlags(node->flags() | Qt::ItemIsUserCheckable);
     node->setCheckState(0, Qt::Unchecked);
 
@@ -936,59 +968,40 @@ QTreeWidgetItem* GeneratorConfigDialog::CreateTreeNode(const GeneratorItemViewMo
     return node;
 }
 
-void GeneratorConfigDialog::CheckNodesRecursive(QTreeWidgetItem* node, const QSet<QString>& addressesToCheck) {
+void GeneratorConfigDialog::CheckNodesRecursive(QTreeWidgetItem* node, const QSet<QString>& pathsToCheck,
+                                                const QSet<QString>* legacyAddressesToCheck) {
     if (node == nullptr)
         return;
 
-    QString addr = node->data(0, Qt::UserRole).toString();
-    if (!addr.isEmpty()) {
-        // Normalize both sides to ensure matches (e.g. 0x1234 vs 0x001234)
-        QString normAddr = addr.startsWith("0x", Qt::CaseInsensitive) ? addr.mid(2) : addr;
-        while (normAddr.startsWith('0') && normAddr.length() > 1)
-            normAddr = normAddr.mid(1);
-        if (normAddr.isEmpty())
-            normAddr = "0";
+    const QStringList path = node->data(0, Qt::UserRole + 1).toStringList();
+    bool match = !path.isEmpty() && pathsToCheck.contains(path.join('/'));
 
-        bool match = false;
-        for (const QString& checkAddr : addressesToCheck) {
-            QString normCheck = checkAddr.startsWith("0x", Qt::CaseInsensitive) ? checkAddr.mid(2) : checkAddr;
-            while (normCheck.startsWith('0') && normCheck.length() > 1)
-                normCheck = normCheck.mid(1);
-            if (normCheck.isEmpty())
-                normCheck = "0";
-
-            if (normAddr.compare(normCheck, Qt::CaseInsensitive) == 0) {
+    if (!match && legacyAddressesToCheck != nullptr && !legacyAddressesToCheck->isEmpty()) {
+        QString addr = node->data(0, Qt::UserRole).toString();
+        if (!addr.isEmpty()) {
+            const QString normAddr = LogicFormatter::NormalizeAddress(addr);
+            if (legacyAddressesToCheck->contains(normAddr))
                 match = true;
-                break;
-            }
         }
+    }
 
-        if (match) {
-            node->setCheckState(0, Qt::Checked);
-            // Ensure parents are expanded to show checked items
-            auto* parent = node->parent();
-            while (parent != nullptr) {
-                parent->setExpanded(true);
-                parent = parent->parent();
-            }
+    if (match) {
+        node->setCheckState(0, Qt::Checked);
+        // Ensure parents are expanded to show checked items
+        auto* parent = node->parent();
+        while (parent != nullptr) {
+            parent->setExpanded(true);
+            parent = parent->parent();
         }
     }
 
     for (int i = 0; i < node->childCount(); i++)
-        CheckNodesRecursive(node->child(i), addressesToCheck);
+        CheckNodesRecursive(node->child(i), pathsToCheck, legacyAddressesToCheck);
 }
 
-// Cascade checking to children
 void GeneratorConfigDialog::onTreeItemChanged(QTreeWidgetItem* item, int column) {
-    // Only process user actions or code triggers, avoid infinite recursion loops by checking strict action if needed
-    // But simple recursion is fine here as long as we don't re-trigger for same state
     if (_isUpdatingCheck || column != 0 || item == nullptr)
         return;
-
-    _isUpdatingCheck = true;
-    bool isChecked = (item->checkState(0) == Qt::Checked);
-    SetChildrenChecked(item, isChecked);
-    _isUpdatingCheck = false;
 
     if (chkDuplicateNotes && chkDuplicateNotes->isChecked())
         RefreshNoteSourceCombo();
@@ -1057,11 +1070,12 @@ void GeneratorConfigDialog::onBtnOK() {
 
     // Collect selected addresses from tree
     SelectedAddresses.clear();
+    SelectedPaths.clear();
     for (int i = 0; i < tvAddresses->topLevelItemCount(); i++)
         CollectCheckedAddresses(tvAddresses->topLevelItem(i));
 
     // Validate Selection
-    if (SelectedAddresses.isEmpty()) {
+    if (SelectedPaths.isEmpty()) {
         QMessageBox::warning(this, "Input Error", "Please select at least one address to increment.");
         return;
     }
@@ -1089,8 +1103,11 @@ void GeneratorConfigDialog::CollectCheckedAddresses(QTreeWidgetItem* node) {
         return;
     if (node->checkState(0) == Qt::Checked) {
         QString addr = node->data(0, Qt::UserRole).toString();
-        if (!addr.isEmpty() && !SelectedAddresses.contains(addr))
+        QStringList path = node->data(0, Qt::UserRole + 1).toStringList();
+        if (!addr.isEmpty() && !SelectedPaths.contains(path)) {
             SelectedAddresses.append(addr);
+            SelectedPaths.append(path);
+        }
     }
     for (int i = 0; i < node->childCount(); i++)
         CollectCheckedAddresses(node->child(i));
