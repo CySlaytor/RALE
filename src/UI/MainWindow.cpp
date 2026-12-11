@@ -2402,6 +2402,10 @@ void MainWindow::onSaveFile() {
             fileName.chop(5);
         if (fileName.endsWith("-Rich", Qt::CaseInsensitive))
             fileName.chop(5);
+        if (fileName.endsWith("-RichPresence", Qt::CaseInsensitive))
+            fileName.chop(13);
+        if (fileName.endsWith("-ServerPatch", Qt::CaseInsensitive))
+            fileName.chop(12);
         savePath = QDir(dir).filePath(QString("%1-User.txt").arg(fileName));
     }
 

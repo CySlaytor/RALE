@@ -12,6 +12,7 @@ namespace RALE {
 QMap<QString, QPixmap> ImageCache::_memoryCache;
 QMap<QString, QList<ImageCache::CallbackEntry>> ImageCache::_pendingCallbacks;
 QString ImageCache::LocalBadgeDirectory = "";
+QStringList ImageCache::_localBadgeDirectories;
 std::unique_ptr<QNetworkAccessManager> ImageCache::_networkManager = nullptr;
 int ImageCache::_cacheGeneration = 0;
 
@@ -28,18 +29,32 @@ void ImageCache::Clear() {
     _memoryCache.clear();
     _pendingCallbacks.clear();
     LocalBadgeDirectory = "";
+    _localBadgeDirectories.clear();
 }
 
 /// Attempts to locate the "Badge" directory relative to the loaded file.
 /// Standard RA Structure: ~RACache\Data\User.txt -> ~RACache\Badge\Image.png
 void ImageCache::ConfigureLocalPaths(const QString& loadedFilePath) {
     LocalBadgeDirectory = "";
+    _localBadgeDirectories.clear();
     if (loadedFilePath.isEmpty())
         return;
 
     try {
         QFileInfo fi(loadedFilePath);
         QDir dataDir = fi.dir();
+
+        auto addIfExists = [](const QString& path) {
+            QDir d(path);
+            if (d.exists()) {
+                QString abs = d.absolutePath();
+                if (!_localBadgeDirectories.contains(abs, Qt::CaseInsensitive)) {
+                    _localBadgeDirectories.append(abs);
+                    if (LocalBadgeDirectory.isEmpty())
+                        LocalBadgeDirectory = abs;
+                }
+            }
+        };
 
         // 1. Check sibling "Badge" directory (Standard RA)
         // loadedFilePath is inside "Data", so we go up one level and look for "Badge"
@@ -48,14 +63,24 @@ void ImageCache::ConfigureLocalPaths(const QString& loadedFilePath) {
             QString siblingBadgeDir = parentDir.filePath("Badge");
             if (QDir(siblingBadgeDir).exists()) {
                 LocalBadgeDirectory = siblingBadgeDir;
-                return;
+                addIfExists(siblingBadgeDir);
             }
         }
 
         // 2. Check subdirectory "Badge" (Non-standard / Flat)
         QString subBadgeDir = dataDir.filePath("Badge");
         if (QDir(subBadgeDir).exists()) {
-            LocalBadgeDirectory = subBadgeDir;
+            if (LocalBadgeDirectory.isEmpty())
+                LocalBadgeDirectory = subBadgeDir;
+            addIfExists(subBadgeDir);
+        }
+
+        // 3. Check FrameCheevos "Image Cache/Icons" directory (in loaded dir or ancestor Integration Data dir)
+        QDir searchDir = dataDir;
+        for (int depth = 0; depth <= 3; ++depth) {
+            addIfExists(searchDir.filePath("Image Cache/Icons"));
+            if (!searchDir.cdUp())
+                break;
         }
     } catch (...) { /* Ignore path errors */
     }
@@ -85,13 +110,20 @@ QPixmap ImageCache::GetBadge(const QString& badgeName, std::function<void(const 
 
     // 2. Check Local RA Directory (The "Clever" Lookup)
     // If we detected a Badge folder near the User.txt, check there first.
-    if (!LocalBadgeDirectory.isEmpty()) {
-        QString raLocalPath = QDir(LocalBadgeDirectory).filePath(QString("%1.png").arg(cleanName));
-        if (QFile::exists(raLocalPath)) {
-            QPixmap pix = LoadImageSafe(raLocalPath);
-            if (!pix.isNull()) {
-                _memoryCache.insert(cleanName, pix);
-                return pix;
+    QStringList searchDirs = _localBadgeDirectories;
+    if (!LocalBadgeDirectory.isEmpty() && !searchDirs.contains(LocalBadgeDirectory, Qt::CaseInsensitive))
+        searchDirs.prepend(LocalBadgeDirectory);
+
+    static const QStringList exts = {".png", ".jpg", ".jpeg", ".webp", ""};
+    for (const QString& localDir : searchDirs) {
+        for (const QString& ext : exts) {
+            QString raLocalPath = QDir(localDir).filePath(cleanName + ext);
+            if (QFile::exists(raLocalPath)) {
+                QPixmap pix = LoadImageSafe(raLocalPath);
+                if (!pix.isNull()) {
+                    _memoryCache.insert(cleanName, pix);
+                    return pix;
+                }
             }
         }
     }

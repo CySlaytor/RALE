@@ -6,8 +6,10 @@
 #include <QPixmap>
 #include <QPointer>
 #include <QString>
+#include <QStringList>
 
 #include <functional>
+#include <memory>
 
 namespace RALE {
 
@@ -36,6 +38,7 @@ class ImageCache {
 
     static QMap<QString, QPixmap> _memoryCache;
     static QMap<QString, QList<CallbackEntry>> _pendingCallbacks;
+    static QStringList _localBadgeDirectories;
     static std::unique_ptr<QNetworkAccessManager> _networkManager;
     static int _cacheGeneration;
 };

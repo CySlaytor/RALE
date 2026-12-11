@@ -67,10 +67,23 @@ void ProjectRepository::LoadFiles(const QString& primaryPath, QString& userFileP
         else
             jsonPath = primaryPath;
     } else if (selectedExt == "txt") {
-        if (primaryPath.endsWith("-Rich.txt", Qt::CaseInsensitive))
+        if (primaryPath.endsWith("-Rich.txt", Qt::CaseInsensitive) ||
+            primaryPath.endsWith("-RichPresence.txt", Qt::CaseInsensitive))
             rpPath = primaryPath;
         else
             userPath = primaryPath;
+    }
+
+    // Fallbacks for FrameCheevos naming conventions (*-ServerPatch.json, *-RichPresence.txt)
+    if (!QFile::exists(jsonPath)) {
+        QString serverPatchPath = QDir(dir).filePath(QString("%1-ServerPatch.json").arg(gameIdStr));
+        if (QFile::exists(serverPatchPath))
+            jsonPath = serverPatchPath;
+    }
+    if (!QFile::exists(rpPath)) {
+        QString altRpPath = QDir(dir).filePath(QString("%1-RichPresence.txt").arg(gameIdStr));
+        if (QFile::exists(altRpPath))
+            rpPath = altRpPath;
     }
 
     // 3. Load Logic Data
@@ -205,9 +218,23 @@ void ProjectRepository::LoadAndMergeNotes(const QString& notesPath) {
                 if (jsonContent.startsWith("\xEF\xBB\xBF"))
                     jsonContent.remove(0, 3);
                 auto doc = QJsonDocument::fromJson(jsonContent);
+                QJsonArray notesArray;
+                bool hasNotesArray = false;
+
                 if (doc.isArray()) {
+                    notesArray = doc.array();
+                    hasNotesArray = true;
+                } else if (doc.isObject()) {
+                    auto rootObj = doc.object();
+                    if (rootObj.value("CodeNotes").isArray()) {
+                        notesArray = rootObj.value("CodeNotes").toArray();
+                        hasNotesArray = true;
+                    }
+                }
+
+                if (hasNotesArray) {
                     _serverNotes.clear();
-                    for (const auto& val : doc.array()) {
+                    for (const auto& val : notesArray) {
                         auto obj = val.toObject();
                         CodeNote note;
                         note.Address = obj.value("Address").toString();
@@ -250,11 +277,17 @@ void ProjectRepository::LoadAndMergeNotes(const QString& notesPath) {
 
 // Checks if a note matches exactly what is on the server (Address and Content)
 bool ProjectRepository::IsNoteSynced(const CodeNote& note) const {
+    auto normalizeLineEndings = [](QString text) {
+        text.replace("\r\n", "\n").replace('\r', '\n');
+        return text;
+    };
+
     const QString normAddr = LogicFormatter::NormalizeAddress(note.Address);
+    const QString normNote = normalizeLineEndings(note.Note);
     for (const auto& n : _serverNotes) {
         if (LogicFormatter::NormalizeAddress(n.Address) == normAddr) {
             // Compare content, ignoring User field
-            return n.Note == note.Note;
+            return normalizeLineEndings(n.Note) == normNote;
         }
     }
     return false; // New local note
